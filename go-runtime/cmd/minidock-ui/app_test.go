@@ -2,8 +2,11 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestPrepareAITurnMessagesMergesAndSkipsLocalOnly(t *testing.T) {
@@ -146,6 +149,172 @@ func TestRenderHomeViewWideAndNarrow(t *testing.T) {
 
 	if got, want := homeCardStyle(24).GetBorderTopForeground(), homeCardBorderColor(); got != want {
 		t.Fatalf("home card border foreground = %#v, want %#v", got, want)
+	}
+}
+
+func TestRenderAIChatViewWideAndNarrow(t *testing.T) {
+	port := 8080
+	pub := 49152
+	m := appModel{
+		screen:  screenAIBuild,
+		width:   100,
+		height:  30,
+		online:  true,
+		aiFocus: 1,
+		images:  []string{"frontend", "backend"},
+		containers: []containerView{
+			{ID: "abc123456789", Image: "frontend", Status: "RUNNING", ContainerPort: &port, PublishedPort: &pub, PortReady: true},
+		},
+		aiMessages: []chatMessage{
+			{role: "user", content: "build and run frontend"},
+			{role: "assistant", content: "I built the image.\n- Vite static bundle\n- Open http://127.0.0.1:49152."},
+		},
+	}
+
+	wide := m.View()
+	for _, want := range []string{"MINIDOCK  DOCKER AI", "Project folder:", "build and run frontend", "MiniDock AI", "• Vite static bundle", "http://127.0.0.1:49152", "Ask Docker AI"} {
+		if !strings.Contains(wide, want) {
+			t.Fatalf("wide AI chat view missing %q:\n%s", want, wide)
+		}
+	}
+	if gotLines := strings.Count(wide, "\n") + 1; gotLines > m.height {
+		t.Fatalf("wide AI chat view exceeded terminal height %d: got %d lines", m.height, gotLines)
+	}
+
+	m.width = 44
+	m.height = 24
+	narrow := m.View()
+	for _, want := range []string{"MINIDOCK  DOCKER AI", "Project folder:", "MiniDock AI", "build and run frontend"} {
+		if !strings.Contains(narrow, want) {
+			t.Fatalf("narrow AI chat view missing %q:\n%s", want, narrow)
+		}
+	}
+	if gotLines := strings.Count(narrow, "\n") + 1; gotLines > m.height {
+		t.Fatalf("narrow AI chat view exceeded terminal height %d: got %d lines", m.height, gotLines)
+	}
+
+	t.Setenv("NO_COLOR", "1")
+	noColor := m.View()
+	if !strings.Contains(noColor, "MiniDock AI") {
+		t.Fatalf("NO_COLOR AI chat view missing expected text")
+	}
+}
+
+func TestRenderAIChatViewThinkingAndHints(t *testing.T) {
+	m := appModel{
+		screen:          screenAIBuild,
+		width:           96,
+		height:          28,
+		online:          true,
+		aiFocus:         1,
+		aiPending:       true,
+		aiThinkingFrame: 2,
+		aiMessages: []chatMessage{
+			{role: "user", content: "build backend"},
+		},
+	}
+	thinkingView := m.View()
+	if !strings.Contains(thinkingView, "Thinking through your request") {
+		t.Fatalf("expected thinking indicator in chat transcript:\n%s", thinkingView)
+	}
+	if !strings.Contains(thinkingView, "Waiting for Docker AI response") {
+		t.Fatalf("expected waiting placeholder in composer:\n%s", thinkingView)
+	}
+
+	m.aiPending = false
+	m.aiImageName = "backend"
+	m.aiPlan = &buildPlan{Summary: "Go backend", Options: []buildOption{{ID: "build", Title: "Go static binary"}}}
+	planView := m.View()
+	if !strings.Contains(planView, "Plan ready") || !strings.Contains(planView, "backend") {
+		t.Fatalf("expected build plan hint in chat view:\n%s", planView)
+	}
+
+	m.aiPlan = nil
+	m.aiRunPlan = &aiRunPlan{Image: "frontend"}
+	runView := m.View()
+	if !strings.Contains(runView, "Launch ready") || !strings.Contains(runView, "frontend") {
+		t.Fatalf("expected launch ready hint in chat view:\n%s", runView)
+	}
+}
+
+func TestAIChatScrollAndHeightClamp(t *testing.T) {
+	msgs := make([]chatMessage, 0, 16)
+	for i := 1; i <= 8; i++ {
+		msgs = append(msgs,
+			chatMessage{role: "user", content: fmt.Sprintf("request number %d", i)},
+			chatMessage{role: "assistant", content: fmt.Sprintf("response line for turn %d", i)},
+		)
+	}
+	m := appModel{
+		screen:     screenAIBuild,
+		width:      90,
+		height:     24,
+		online:     true,
+		aiFocus:    1,
+		aiMessages: msgs,
+	}
+
+	bottom := m.View()
+	if gotLines := strings.Count(bottom, "\n") + 1; gotLines > m.height {
+		t.Fatalf("chat view exceeded height %d: got %d", m.height, gotLines)
+	}
+	if !strings.Contains(bottom, "response line for turn 8") {
+		t.Fatalf("expected latest message at bottom:\n%s", bottom)
+	}
+	if strings.Contains(bottom, "request number 1") {
+		t.Fatalf("did not expect oldest message when scrolled to bottom:\n%s", bottom)
+	}
+
+	for i := 0; i < 10; i++ {
+		next, _ := m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyPgUp})
+		m = next.(appModel)
+	}
+	if m.aiScroll <= 0 {
+		t.Fatalf("expected positive aiScroll after PgUp, got %d", m.aiScroll)
+	}
+	if maxScroll := m.aiChatMaxScroll(); m.aiScroll > maxScroll {
+		t.Fatalf("expected aiScroll <= maxScroll (%d), got %d", maxScroll, m.aiScroll)
+	}
+	scrolledUp := m.View()
+	if !strings.Contains(scrolledUp, "request number 1") {
+		t.Fatalf("expected earliest message after scrolling up:\n%s", scrolledUp)
+	}
+
+	m.appendAIMessage(chatMessage{role: "user", content: "new message"})
+	if m.aiScroll != 0 {
+		t.Fatalf("expected appendAIMessage to reset aiScroll to 0, got %d", m.aiScroll)
+	}
+}
+
+func TestAIBuildKeyEditing(t *testing.T) {
+	m := appModel{
+		screen:   screenAIBuild,
+		aiFocus:  1,
+		aiFields: [2]string{"", "build frontend app"},
+	}
+
+	next, _ := m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyCtrlW})
+	m = next.(appModel)
+	if m.aiFields[1] != "build frontend " {
+		t.Fatalf("after Ctrl+W got %q, want %q", m.aiFields[1], "build frontend ")
+	}
+
+	next, _ = m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyCtrlU})
+	m = next.(appModel)
+	if m.aiFields[1] != "" {
+		t.Fatalf("after Ctrl+U got %q, want empty", m.aiFields[1])
+	}
+
+	next, _ = m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyTab})
+	m = next.(appModel)
+	if m.aiFocus != 0 {
+		t.Fatalf("after Tab got aiFocus=%d, want 0", m.aiFocus)
+	}
+
+	next, _ = m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("companion\nfrontend")})
+	m = next.(appModel)
+	if m.aiFields[0] != "companion frontend" {
+		t.Fatalf("after sanitized paste got %q, want %q", m.aiFields[0], "companion frontend")
 	}
 }
 
