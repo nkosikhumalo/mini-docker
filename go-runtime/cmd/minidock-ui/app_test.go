@@ -286,6 +286,75 @@ func TestAIChatScrollAndHeightClamp(t *testing.T) {
 	}
 }
 
+func TestAIChatArrowAndMouseScrolling(t *testing.T) {
+	msgs := make([]chatMessage, 0, 16)
+	for i := 1; i <= 8; i++ {
+		msgs = append(msgs,
+			chatMessage{role: "user", content: fmt.Sprintf("user prompt %d", i)},
+			chatMessage{role: "assistant", content: fmt.Sprintf("assistant reply %d", i)},
+		)
+	}
+	m := appModel{
+		screen:     screenAIBuild,
+		width:      90,
+		height:     24,
+		online:     true,
+		aiFocus:    aiFocusComposer,
+		aiMessages: msgs,
+	}
+
+	// Up from composer enters chat scroll mode and scrolls up 1 line.
+	next, _ := m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyUp})
+	m = next.(appModel)
+	if m.aiFocus != aiFocusChat {
+		t.Fatalf("expected Up from composer to enter aiFocusChat, got %d", m.aiFocus)
+	}
+	if m.aiScroll != 1 {
+		t.Fatalf("expected Up from composer to scroll 1 line, got %d", m.aiScroll)
+	}
+	if view := m.View(); !strings.Contains(view, "CHAT SCROLL") {
+		t.Fatalf("expected CHAT SCROLL badge when chat is focused:\n%s", view)
+	}
+
+	// Typing letters in chat scroll mode (other than scroll shortcuts) must not panic or modify fields.
+	next, _ = m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("x")})
+	m = next.(appModel)
+
+	// Home jumps to top; Down at bottom returns to composer.
+	next, _ = m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyHome})
+	m = next.(appModel)
+	if m.aiScroll != m.aiChatMaxScroll() || m.aiScroll == 0 {
+		t.Fatalf("expected Home to scroll to max (%d), got %d", m.aiChatMaxScroll(), m.aiScroll)
+	}
+	if view := m.View(); !strings.Contains(view, "user prompt 1") {
+		t.Fatalf("expected earliest message visible at top:\n%s", view)
+	}
+
+	next, _ = m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyEnd})
+	m = next.(appModel)
+	if m.aiScroll != 0 {
+		t.Fatalf("expected End to jump to bottom (0), got %d", m.aiScroll)
+	}
+
+	next, _ = m.handleAIBuildKey(tea.KeyMsg{Type: tea.KeyDown})
+	m = next.(appModel)
+	if m.aiFocus != aiFocusComposer {
+		t.Fatalf("expected Down at bottom of chat to return to aiFocusComposer, got %d", m.aiFocus)
+	}
+
+	// Mouse wheel up/down scrolls directly from any focus.
+	next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelUp, Action: tea.MouseActionPress})
+	m = next.(appModel)
+	if m.aiScroll != 3 {
+		t.Fatalf("expected wheel up to scroll 3 lines, got %d", m.aiScroll)
+	}
+	next, _ = m.Update(tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress})
+	m = next.(appModel)
+	if m.aiScroll != 0 {
+		t.Fatalf("expected wheel down to return to 0, got %d", m.aiScroll)
+	}
+}
+
 func TestAIBuildKeyEditing(t *testing.T) {
 	m := appModel{
 		screen:   screenAIBuild,
