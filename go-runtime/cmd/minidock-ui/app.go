@@ -179,6 +179,12 @@ type appModel struct {
 	logOffset          int
 }
 
+const (
+	aiFocusFolder   = 0
+	aiFocusComposer = 1
+	aiFocusChat     = 2
+)
+
 func runApp(apiURL string) error {
 	if apiURL == "" {
 		apiURL = os.Getenv("MINIDOCK_API_URL")
@@ -192,7 +198,7 @@ func runApp(apiURL string) error {
 		loading:         true,
 		pendingStartIDs: make(map[string]bool),
 	}
-	final, err := tea.NewProgram(model).Run()
+	final, err := tea.NewProgram(model, tea.WithMouseCellMotion()).Run()
 	if finished, ok := final.(appModel); ok && finished.buildSession != nil && !finished.buildDone {
 		finished.buildSession.cancel()
 	}
@@ -545,6 +551,21 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		}
 	case refreshTick:
 		return m, tea.Batch(m.fetchOverview(), tickRefresh())
+	case tea.MouseMsg:
+		switch m.screen {
+		case screenAIBuild:
+			return m.handleAIChatMouse(message)
+		case screenLogs:
+			lines := strings.Split(m.logs, "\n")
+			switch message.Button {
+			case tea.MouseButtonWheelUp:
+				m.logOffset = max(0, m.logOffset-3)
+			case tea.MouseButtonWheelDown:
+				if len(lines) > 0 {
+					m.logOffset = min(len(lines)-1, m.logOffset+3)
+				}
+			}
+		}
 	case tea.KeyMsg:
 		return m.handleKey(message)
 	}
@@ -903,19 +924,37 @@ func sanitizeSingleLineRunes(runes []rune) string {
 	return out.String()
 }
 
+func (m *appModel) scrollAIChatBy(delta int) {
+	if delta > 0 {
+		m.aiScroll = min(m.aiScroll+delta, m.aiChatMaxScroll())
+	} else if delta < 0 {
+		m.aiScroll = max(0, m.aiScroll+delta)
+	}
+}
+
+func (m appModel) handleAIChatMouse(mouse tea.MouseMsg) (tea.Model, tea.Cmd) {
+	switch mouse.Button {
+	case tea.MouseButtonWheelUp:
+		m.scrollAIChatBy(3)
+	case tea.MouseButtonWheelDown:
+		m.scrollAIChatBy(-3)
+	}
+	return m, nil
+}
+
 func (m appModel) handleAIBuildKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "pgup":
-		m.aiScroll = min(m.aiScroll+6, m.aiChatMaxScroll())
+		m.scrollAIChatBy(m.aiChatPageStep())
 		return m, nil
 	case "pgdown":
-		m.aiScroll = max(0, m.aiScroll-6)
+		m.scrollAIChatBy(-m.aiChatPageStep())
 		return m, nil
 	case "ctrl+up":
-		m.aiScroll = min(m.aiScroll+2, m.aiChatMaxScroll())
+		m.scrollAIChatBy(2)
 		return m, nil
 	case "ctrl+down":
-		m.aiScroll = max(0, m.aiScroll-2)
+		m.scrollAIChatBy(-2)
 		return m, nil
 	}
 	if m.busy && !m.aiPending {
@@ -924,15 +963,74 @@ func (m appModel) handleAIBuildKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch key.String() {
 	case "esc":
 		m.screen, m.errText = screenHome, ""
-	case "tab", "down":
-		m.aiFocus = (m.aiFocus + 1) % 2
-	case "shift+tab", "up":
-		m.aiFocus = (m.aiFocus - 1 + 2) % 2
+		return m, nil
+	case "tab":
+		switch m.aiFocus {
+		case aiFocusComposer:
+			m.aiFocus = aiFocusFolder
+		case aiFocusFolder:
+			m.aiFocus = aiFocusChat
+		default:
+			m.aiFocus = aiFocusComposer
+		}
+		return m, nil
+	case "shift+tab":
+		switch m.aiFocus {
+		case aiFocusComposer:
+			m.aiFocus = aiFocusChat
+		case aiFocusChat:
+			m.aiFocus = aiFocusFolder
+		default:
+			m.aiFocus = aiFocusComposer
+		}
+		return m, nil
+	}
+
+	if m.aiFocus == aiFocusChat {
+		switch key.String() {
+		case "up", "k":
+			m.scrollAIChatBy(1)
+		case "down", "j":
+			if m.aiScroll > 0 {
+				m.scrollAIChatBy(-1)
+			} else {
+				m.aiFocus = aiFocusComposer
+			}
+		case "home", "g":
+			m.aiScroll = m.aiChatMaxScroll()
+		case "end", "G":
+			m.aiScroll = 0
+		case "b":
+			m.scrollAIChatBy(m.aiChatPageStep())
+		case "f", " ":
+			m.scrollAIChatBy(-m.aiChatPageStep())
+		case "enter", "i":
+			m.aiFocus = aiFocusComposer
+		}
+		return m, nil
+	}
+
+	switch key.String() {
+	case "up":
+		if m.aiFocus == aiFocusComposer {
+			m.aiFocus = aiFocusChat
+			if m.aiChatMaxScroll() > 0 {
+				m.scrollAIChatBy(1)
+			}
+		} else {
+			m.aiFocus = aiFocusComposer
+		}
+	case "down":
+		if m.aiFocus == aiFocusFolder {
+			m.aiFocus = aiFocusChat
+		} else {
+			m.aiFocus = aiFocusFolder
+		}
 	case "ctrl+s":
 		return m.submitAIChat()
 	case "enter":
-		if m.aiFocus == 0 {
-			m.aiFocus = 1
+		if m.aiFocus == aiFocusFolder {
+			m.aiFocus = aiFocusComposer
 			return m, nil
 		}
 		return m.submitAIChat()
@@ -2297,6 +2395,7 @@ type aiChatLayout struct {
 	chatInnerWidth  int
 	transcriptLines []string
 	viewportHeight  int
+	showScrollBar   bool
 	maxScroll       int
 }
 
@@ -2313,8 +2412,11 @@ func (m appModel) computeAIChatLayout() aiChatLayout {
 	contextBar := m.renderAIChatContextBar(totalWidth)
 	hintLine := m.renderAIChatHint(totalWidth)
 	composerBox := m.renderAIComposer(totalWidth)
-	footerText := "Enter send · Tab folder · PgUp/PgDn scroll · Ctrl+U clear · Esc back"
-	if runeCount := len([]rune(m.aiFields[1])); runeCount > 1400 {
+	footerText := "Enter send · ↑ scroll chat · PgUp/PgDn page · Tab folder · Esc back"
+	if m.aiFocus == aiFocusChat {
+		footerText = "↑/↓ scroll · PgUp/PgDn page · Home/End top/bottom · Enter reply · Esc back"
+	}
+	if runeCount := len([]rune(m.aiFields[1])); runeCount > 1400 && m.aiFocus != aiFocusChat {
 		footerText = fmt.Sprintf("%d/2000 · %s", runeCount, footerText)
 	}
 	footerLine := mutedStyle.Render(truncate(footerText, totalWidth))
@@ -2350,12 +2452,12 @@ func (m appModel) computeAIChatLayout() aiChatLayout {
 		viewportHeight = max(4, m.height-nonChatLines)
 	}
 
-	maxScroll := 0
-	if len(transcriptLines) > viewportHeight && viewportHeight >= 5 {
-		maxScroll = max(0, len(transcriptLines)-(viewportHeight-1))
-	} else if len(transcriptLines) > viewportHeight {
-		maxScroll = max(0, len(transcriptLines)-viewportHeight)
+	showScrollBar := viewportHeight >= 5 && (len(transcriptLines) > viewportHeight || m.aiFocus == aiFocusChat)
+	contentHeight := viewportHeight
+	if showScrollBar {
+		contentHeight = viewportHeight - 1
 	}
+	maxScroll := max(0, len(transcriptLines)-contentHeight)
 
 	return aiChatLayout{
 		totalWidth:      totalWidth,
@@ -2368,6 +2470,7 @@ func (m appModel) computeAIChatLayout() aiChatLayout {
 		chatInnerWidth:  chatInnerWidth,
 		transcriptLines: transcriptLines,
 		viewportHeight:  viewportHeight,
+		showScrollBar:   showScrollBar,
 		maxScroll:       maxScroll,
 	}
 }
@@ -2376,39 +2479,56 @@ func (m appModel) aiChatMaxScroll() int {
 	return m.computeAIChatLayout().maxScroll
 }
 
+func (m appModel) aiChatPageStep() int {
+	return max(4, m.computeAIChatLayout().viewportHeight-2)
+}
+
 func (m appModel) renderAIChatView() string {
 	layout := m.computeAIChatLayout()
 
 	var visible []string
-	if len(layout.transcriptLines) > layout.viewportHeight && layout.viewportHeight >= 5 {
-		contentHeight := layout.viewportHeight - 1
-		scroll := min(max(0, m.aiScroll), layout.maxScroll)
-		end := len(layout.transcriptLines) - scroll
-		start := max(0, end-contentHeight)
+	contentHeight := layout.viewportHeight
+	if layout.showScrollBar {
+		contentHeight = layout.viewportHeight - 1
+	}
+	scroll := min(max(0, m.aiScroll), layout.maxScroll)
+	end := len(layout.transcriptLines) - scroll
+	start := max(0, end-contentHeight)
+
+	if layout.showScrollBar {
 		var scrollLabel string
 		if scroll > 0 {
 			scrollLabel = fmt.Sprintf("↑ %d above · ↓ %d below · PgUp/PgDn", start, scroll)
+		} else if start > 0 {
+			scrollLabel = fmt.Sprintf("↑ %d earlier lines · ↑/PgUp to scroll", start)
 		} else {
-			scrollLabel = fmt.Sprintf("↑ %d earlier lines · PgUp to scroll", start)
+			scrollLabel = "At latest · ↓ or Enter to reply"
 		}
-		scrollBar := lipgloss.PlaceHorizontal(layout.chatInnerWidth, lipgloss.Right, mutedStyle.Render(truncate(scrollLabel, layout.chatInnerWidth)))
-		visible = append(visible, scrollBar)
-		visible = append(visible, layout.transcriptLines[start:end]...)
-	} else {
-		scroll := min(max(0, m.aiScroll), layout.maxScroll)
-		end := len(layout.transcriptLines) - scroll
-		start := max(0, end-layout.viewportHeight)
-		visible = append(visible, layout.transcriptLines[start:end]...)
+		if m.aiFocus == aiFocusChat {
+			badge := selectedStyle.Render("CHAT SCROLL")
+			rightMax := max(10, layout.chatInnerWidth-lipgloss.Width(badge)-2)
+			right := mutedStyle.Render(truncate(scrollLabel, rightMax))
+			gap := max(1, layout.chatInnerWidth-lipgloss.Width(badge)-lipgloss.Width(right))
+			visible = append(visible, badge+strings.Repeat(" ", gap)+right)
+		} else {
+			visible = append(visible, lipgloss.PlaceHorizontal(layout.chatInnerWidth, lipgloss.Right, mutedStyle.Render(truncate(scrollLabel, layout.chatInnerWidth))))
+		}
 	}
+	visible = append(visible, layout.transcriptLines[start:end]...)
+
 	if m.height > 0 {
 		for len(visible) < layout.viewportHeight {
 			visible = append(visible, "")
 		}
 	}
 
+	chatBorder := uiColor("#334155")
+	if m.aiFocus == aiFocusChat {
+		chatBorder = uiColor("#48d9ff")
+	}
 	chatBox := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(uiColor("#334155")).
+		BorderForeground(chatBorder).
 		Padding(0, 1).
 		Width(max(26, layout.totalWidth-2)).
 		Render(strings.Join(visible, "\n"))
