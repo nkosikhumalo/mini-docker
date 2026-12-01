@@ -52,6 +52,7 @@ public class ContainerService {
     private final RuntimeGateway runtime;
     private final Path containersDirectory;
     private final ConcurrentHashMap<String, LocalPortForwarder.Forward> publishedPorts = new ConcurrentHashMap<>();
+    private final Object portAllocationLock = new Object();
 
     public ContainerService(ImageStore images, RootfsExtractor extractor, ContainerRegistry registry,
                             ContainerIpAllocator ipAllocator,
@@ -114,8 +115,7 @@ public class ContainerService {
             LocalPortForwarder.Forward forward = null;
             if (containerPort != null) {
                 try {
-                    forward = LocalPortForwarder.open(networkIp, containerPort, null);
-                    publishedPorts.put(id, forward);
+                    forward = openUniquePortForward(id, networkIp, containerPort, null);
                     containerRecord.setPublishedPort(forward.hostPort());
                 } catch (IOException publishFailure) {
                     throw new IOException("could not publish the app port on localhost: " + publishFailure.getMessage(), publishFailure);
@@ -234,12 +234,11 @@ public class ContainerService {
             }
             reconciledIds.add(record.id());
             ContainerView saved = record.view();
-            if (saved.containerPort() != null && saved.publishedPort() != null && !running.networkIp().isBlank()) {
+            if (saved.containerPort() != null && !running.networkIp().isBlank()) {
                 try {
-                    LocalPortForwarder.Forward forward = LocalPortForwarder.open(
-                            running.networkIp(), saved.containerPort(), saved.publishedPort());
-                    publishedPorts.put(record.id(), forward);
-                    record.setPortReady(false);
+                    LocalPortForwarder.Forward forward = openUniquePortForward(
+                            record.id(), running.networkIp(), saved.containerPort(), saved.publishedPort());
+                    record.setPublishedPort(forward.hostPort());
                 } catch (IOException publishFailure) {
                     record.setPublishedPort(null);
                     System.err.println("minidock: could not restore localhost port for " + record.id() + ": " + publishFailure);
@@ -317,7 +316,7 @@ public class ContainerService {
         try {
             connection = (HttpURLConnection) new URL("http://127.0.0.1:" + hostPort + "/").openConnection();
             connection.setConnectTimeout(500);
-            connection.setReadTimeout(500);
+            connection.setReadTimeout(1000);
             connection.setInstanceFollowRedirects(false);
             int status = connection.getResponseCode();
             return status >= 100 && status < 600;
@@ -325,6 +324,39 @@ public class ContainerService {
             return false;
         } finally {
             if (connection != null) connection.disconnect();
+        }
+    }
+
+    private LocalPortForwarder.Forward openUniquePortForward(String containerId, String targetIp, int targetPort,
+                                                             Integer preferredHostPort) throws IOException {
+        synchronized (portAllocationLock) {
+            Set<Integer> usedPorts = new HashSet<>();
+            for (var entry : publishedPorts.entrySet()) {
+                if (!entry.getKey().equals(containerId)) {
+                    usedPorts.add(entry.getValue().hostPort());
+                }
+            }
+            for (ContainerView active : registry.listActive()) {
+                if (!active.id().equals(containerId) && active.publishedPort() != null) {
+                    usedPorts.add(active.publishedPort());
+                }
+            }
+            LocalPortForwarder.Forward forward = null;
+            if (preferredHostPort != null && !usedPorts.contains(preferredHostPort)) {
+                try {
+                    forward = LocalPortForwarder.open(targetIp, targetPort, preferredHostPort);
+                } catch (IOException ignored) {
+                    // Fall back to a fresh unique localhost port when the prior port is busy.
+                }
+            }
+            if (forward == null) {
+                forward = LocalPortForwarder.openExcluding(targetIp, targetPort, usedPorts);
+            }
+            LocalPortForwarder.Forward previous = publishedPorts.put(containerId, forward);
+            if (previous != null && previous != forward) {
+                previous.close();
+            }
+            return forward;
         }
     }
 
