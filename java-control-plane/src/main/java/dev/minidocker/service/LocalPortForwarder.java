@@ -18,6 +18,26 @@ final class LocalPortForwarder {
         listener.setReuseAddress(false);
         listener.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"),
                 preferredHostPort == null ? 0 : preferredHostPort));
+        return startForward(listener, targetIp, targetPort);
+    }
+
+    static Forward openExcluding(String targetIp, int targetPort, Set<Integer> excludedPorts) throws IOException {
+        for (int attempt = 0; attempt < 32; attempt++) {
+            ServerSocket listener = new ServerSocket();
+            listener.setReuseAddress(false);
+            listener.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0));
+            if (excludedPorts == null || !excludedPorts.contains(listener.getLocalPort())) {
+                return startForward(listener, targetIp, targetPort);
+            }
+            try {
+                listener.close();
+            } catch (IOException ignored) {
+            }
+        }
+        throw new IOException("could not allocate an unused localhost port");
+    }
+
+    private static Forward startForward(ServerSocket listener, String targetIp, int targetPort) {
         Forward forward = new Forward(listener, targetIp, targetPort);
         Thread acceptor = new Thread(forward::accept, "minidock-port-" + listener.getLocalPort());
         acceptor.setDaemon(true);
