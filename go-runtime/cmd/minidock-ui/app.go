@@ -167,6 +167,7 @@ type appModel struct {
 	aiSelected         int
 	aiPending          bool
 	aiThinkingFrame    int
+	aiScroll           int
 	buildSession       *buildSession
 	buildLogs          []string
 	buildDone          bool
@@ -231,7 +232,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 								m.notice = fmt.Sprintf("Container %s (%s) is RUNNING · App port %d → localhost:%d · Open http://127.0.0.1:%d",
 									container.ID, container.Image, *container.ContainerPort, *container.PublishedPort, *container.PublishedPort)
 								if m.screen == screenAIBuild {
-									m.aiMessages = append(m.aiMessages, chatMessage{
+									m.appendAIMessage(chatMessage{
 										role:    "assistant",
 										content: fmt.Sprintf("It’s running. %s (%s) app port %d is available at http://127.0.0.1:%d.", container.Image, container.ID, *container.ContainerPort, *container.PublishedPort),
 									})
@@ -244,7 +245,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 						} else {
 							m.notice = "Container " + container.ID + " (" + container.Image + ") is RUNNING · no app port is configured in this image"
 							if m.screen == screenAIBuild {
-								m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: "It’s running, but this image doesn’t declare a web port. You can still interact with it as a container; tell me if you want to expose a port."})
+								m.appendAIMessage(chatMessage{role: "assistant", content: "It’s running, but this image doesn’t declare a web port. You can still interact with it as a container; tell me if you want to expose a port."})
 							}
 							delete(m.pendingStartIDs, container.ID)
 						}
@@ -257,7 +258,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 						}
 						m.notice += "). Open Containers, select it, then press Enter for details or l for logs."
 						if m.screen == screenAIBuild {
-							m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: "The container stopped before becoming ready (" + strings.ToUpper(container.Status) + "). You can ask me to inspect its logs or adjust how it starts."})
+							m.appendAIMessage(chatMessage{role: "assistant", content: "The container stopped before becoming ready (" + strings.ToUpper(container.Status) + "). You can ask me to inspect its logs or adjust how it starts."})
 						}
 						delete(m.pendingStartIDs, container.ID)
 					}
@@ -292,7 +293,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if len(createdLabels) > 0 {
 			m.notice = "Started " + strings.Join(createdLabels, ", ") + " — checking port readiness…"
 			if m.screen == screenAIBuild {
-				m.aiMessages = append(m.aiMessages, chatMessage{
+				m.appendAIMessage(chatMessage{
 					role:    "assistant",
 					content: "Started containers: " + strings.Join(createdLabels, ", ") + ". Checking that each app port responds.",
 				})
@@ -305,7 +306,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			m.errText = strings.Join(parts, "; ")
 			if m.screen == screenAIBuild {
-				m.aiMessages = append(m.aiMessages, chatMessage{
+				m.appendAIMessage(chatMessage{
 					role:      "assistant",
 					content:   "Some containers could not start: " + clean(m.errText),
 					localOnly: true,
@@ -323,7 +324,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 		if message.err != nil {
 			m.errText = message.err.Error()
 			if m.screen == screenAIBuild && message.action == "created" {
-				m.aiMessages = append(m.aiMessages, chatMessage{
+				m.appendAIMessage(chatMessage{
 					role:      "assistant",
 					content:   "I couldn't start the container: " + clean(message.err.Error()),
 					localOnly: true,
@@ -347,7 +348,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					msg += " Checking startup status."
 				}
-				m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: msg})
+				m.appendAIMessage(chatMessage{role: "assistant", content: msg})
 			} else {
 				m.screen = screenHome
 			}
@@ -377,7 +378,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.pendingRunIntent, m.matchedRunImage = false, ""
 			m.errText = message.err.Error()
 			if len(m.aiMessages) > 0 && m.aiMessages[len(m.aiMessages)-1].role == "user" {
-				m.aiMessages = append(m.aiMessages, chatMessage{
+				m.appendAIMessage(chatMessage{
 					role:      "assistant",
 					content:   "I couldn't complete that request: " + clean(message.err.Error()) + "\n\nYou can retry or rephrase your message.",
 					localOnly: true,
@@ -391,12 +392,12 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			m.aiFields[0] = message.reply.ProjectDir
 		}
 		if message.reply.Kind == "question" {
-			m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: message.reply.Question})
+			m.appendAIMessage(chatMessage{role: "assistant", content: message.reply.Question})
 			m.pendingRunIntent = m.pendingRunIntent && strings.Contains(strings.ToLower(message.reply.Question), "image")
 			m.matchedRunImage = ""
 			m.aiFocus = 1
 		} else if message.reply.Kind == "message" {
-			m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: message.reply.Message})
+			m.appendAIMessage(chatMessage{role: "assistant", content: message.reply.Message})
 			m.pendingRunIntent, m.matchedRunImage = false, ""
 			m.aiFocus = 1
 		} else if message.reply.Kind == "plan" {
@@ -408,7 +409,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				recommendation += ", or tell me what you want changed."
 			}
-			m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: message.reply.Summary + recommendation})
+			m.appendAIMessage(chatMessage{role: "assistant", content: message.reply.Summary + recommendation})
 			m.aiPlan = &buildPlan{Summary: message.reply.Summary, Options: message.reply.Options}
 			m.aiImageName = message.reply.ImageName
 			m.aiSelected = 0
@@ -420,7 +421,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 			if content == "" {
 				content = "Starting containers for " + strings.Join(message.reply.Images, ", ") + ". Each gets its own localhost URL."
 			}
-			m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: content})
+			m.appendAIMessage(chatMessage{role: "assistant", content: content})
 			m.aiFocus = 1
 			m.notice = "Starting " + fmt.Sprint(len(message.reply.Images)) + " containers…"
 			m.busy = true
@@ -447,7 +448,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 					content += " MiniDock will check the image's saved app-port details and show the actual URL if it exposes a web app."
 				}
 			}
-			m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: content})
+			m.appendAIMessage(chatMessage{role: "assistant", content: content})
 			m.aiFocus = 1
 			if willAutoStart {
 				m.notice = "Starting container from image " + message.reply.Image + "…"
@@ -509,7 +510,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 						m.screen = screenAIBuild
 						m.aiPlan = nil
 						m.aiFocus = 1
-						m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: "The image build failed: " + event.err.Error() + "\n\nTell me what you want to try next, or ask me to explain the error."})
+						m.appendAIMessage(chatMessage{role: "assistant", content: "The image build failed: " + event.err.Error() + "\n\nTell me what you want to try next, or ask me to explain the error."})
 					} else {
 						m.screen = screenAIBuild
 						m.aiPlan = nil
@@ -525,7 +526,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 								content += "\nSaved at: " + event.path
 							}
 							content += "\n\nStarting a container from " + m.aiImageName + " now and checking its app port for the URL…"
-							m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: content})
+							m.appendAIMessage(chatMessage{role: "assistant", content: content})
 							m.busy = true
 							return m, tea.Batch(m.fetchOverview(), m.startImage(m.aiImageName))
 						}
@@ -534,7 +535,7 @@ func (m appModel) Update(message tea.Msg) (tea.Model, tea.Cmd) {
 							content += "\nSaved at: " + event.path
 						}
 						content += "\n\nWhat would you like to do next? You can ask me to run this image or make another build."
-						m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: content})
+						m.appendAIMessage(chatMessage{role: "assistant", content: content})
 					}
 					return m, m.fetchOverview()
 				}
@@ -870,7 +871,53 @@ func buildProgressPhase(logs []string) string {
 	}
 }
 
+func (m *appModel) appendAIMessage(msg chatMessage) {
+	m.aiMessages = append(m.aiMessages, msg)
+	m.aiScroll = 0
+}
+
+func deleteTrailingWord(value string) string {
+	runes := []rune(value)
+	end := len(runes)
+	for end > 0 && unicode.IsSpace(runes[end-1]) {
+		end--
+	}
+	for end > 0 && !unicode.IsSpace(runes[end-1]) {
+		end--
+	}
+	return string(runes[:end])
+}
+
+func sanitizeSingleLineRunes(runes []rune) string {
+	var out strings.Builder
+	for _, r := range runes {
+		if r == '\r' || r == '\n' || r == '\t' {
+			out.WriteRune(' ')
+			continue
+		}
+		if r < 32 || (r >= 0x7f && r <= 0x9f) {
+			continue
+		}
+		out.WriteRune(r)
+	}
+	return out.String()
+}
+
 func (m appModel) handleAIBuildKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch key.String() {
+	case "pgup":
+		m.aiScroll = min(m.aiScroll+6, m.aiChatMaxScroll())
+		return m, nil
+	case "pgdown":
+		m.aiScroll = max(0, m.aiScroll-6)
+		return m, nil
+	case "ctrl+up":
+		m.aiScroll = min(m.aiScroll+2, m.aiChatMaxScroll())
+		return m, nil
+	case "ctrl+down":
+		m.aiScroll = max(0, m.aiScroll-2)
+		return m, nil
+	}
 	if m.busy && !m.aiPending {
 		return m, nil
 	}
@@ -889,14 +936,24 @@ func (m appModel) handleAIBuildKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		return m.submitAIChat()
+	case "ctrl+u":
+		if !m.aiPending {
+			m.aiFields[m.aiFocus] = ""
+		}
+	case "ctrl+w":
+		if !m.aiPending {
+			m.aiFields[m.aiFocus] = deleteTrailingWord(m.aiFields[m.aiFocus])
+		}
 	case "backspace", "delete":
-		value := []rune(m.aiFields[m.aiFocus])
-		if len(value) > 0 {
-			m.aiFields[m.aiFocus] = string(value[:len(value)-1])
+		if !m.aiPending {
+			value := []rune(m.aiFields[m.aiFocus])
+			if len(value) > 0 {
+				m.aiFields[m.aiFocus] = string(value[:len(value)-1])
+			}
 		}
 	default:
 		if key.Type == tea.KeyRunes && !m.aiPending {
-			m.aiFields[m.aiFocus] += string(key.Runes)
+			m.aiFields[m.aiFocus] += sanitizeSingleLineRunes(key.Runes)
 		} else if key.Type == tea.KeySpace && !m.aiPending {
 			m.aiFields[m.aiFocus] += " "
 		}
@@ -905,10 +962,9 @@ func (m appModel) handleAIBuildKey(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *appModel) openAIBuildForm() {
-	m.screen, m.aiFields, m.aiFocus = screenAIBuild, [2]string{}, 0
-	m.aiFocus = 1
+	m.screen, m.aiFields, m.aiFocus = screenAIBuild, [2]string{}, 1
 	m.aiMessages, m.aiPlan, m.aiImageName = []chatMessage{{role: "assistant", content: "Hi, I’m Docker AI. Tell me what you want to do. I can build a MiniDock image from a supported frontend or backend project, create and run a container from a staged image, check its app port and give you the URL, or help explain a project or build error. I’ll ask for a project folder or other details when I need them."}}, nil, ""
-	m.aiRunPlan = nil
+	m.aiRunPlan, m.aiScroll = nil, 0
 	m.pendingRunIntent, m.runAfterBuild, m.matchedRunImage, m.lastBuiltImage = false, false, "", ""
 	m.aiSelected, m.aiPending = 0, false
 	m.errText, m.notice = "", ""
@@ -929,15 +985,15 @@ func (m appModel) submitAIChat() (tea.Model, tea.Cmd) {
 	}
 	continueRun := m.pendingRunIntent
 	directRun := isDirectRunRequest(message)
-	m.aiMessages = append(m.aiMessages, chatMessage{role: "user", content: message})
+	m.appendAIMessage(chatMessage{role: "user", content: message})
 	m.aiFields[1] = ""
 	if m.aiPlan != nil && affirmativeReply(message, false) {
-		m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: "Okay, I’m starting the recommended local build now."})
+		m.appendAIMessage(chatMessage{role: "assistant", content: "Okay, I’m starting the recommended local build now."})
 		m.aiPending, m.busy, m.aiFocus = false, true, 1
 		return m, m.buildAIImage()
 	}
 	if m.aiRunPlan != nil && affirmativeReply(message, true) {
-		m.aiMessages = append(m.aiMessages, chatMessage{role: "assistant", content: "Okay, I’m starting that container now."})
+		m.appendAIMessage(chatMessage{role: "assistant", content: "Okay, I’m starting that container now."})
 		m.aiPending, m.busy, m.aiFocus = false, true, 1
 		command := m.createAIPlannedContainer()
 		m.aiRunPlan = nil
@@ -1581,6 +1637,9 @@ func apiRequest(base, method, path string, body any, output any) error {
 }
 
 func (m appModel) View() string {
+	if m.screen == screenAIBuild {
+		return m.renderAIChatView()
+	}
 	var out strings.Builder
 	if m.notice != "" {
 		out.WriteString(goodStyle.Render("  ✓ "+clean(m.notice)) + "\n\n")
@@ -1588,7 +1647,7 @@ func (m appModel) View() string {
 	if m.errText != "" {
 		out.WriteString(badStyle.Render("  ! "+clean(m.errText)) + "\n\n")
 	}
-	if (m.busy && m.screen != screenBuildProgress && m.screen != screenAIBuild) || m.loading {
+	if (m.busy && m.screen != screenBuildProgress) || m.loading {
 		out.WriteString(infoStyle.Render("  Working…") + "\n\n")
 	}
 
@@ -1642,73 +1701,7 @@ func (m appModel) View() string {
 		}
 		out.WriteString("\n" + mutedStyle.Render("  Enter details · s stop · d permanently delete · n run · r refresh · Esc back"))
 	case screenAIBuild:
-		out.WriteString(brandStyle.Render("  WORK WITH DOCKER AI") + "\n")
-		out.WriteString(mutedStyle.Render("  Describe what you want in chat. Docker AI guides the request; MiniDock performs supported build and run actions.") + "\n\n")
-		pathMarker, pathStyle := "  ", optionStyle
-		if m.aiFocus == 0 {
-			pathMarker, pathStyle = "▸ ", selectedStyle
-		}
-		projectPath := strings.TrimSpace(m.aiFields[0])
-		if projectPath == "" {
-			projectPath = ". (current directory)"
-		}
-		out.WriteString("  " + pathStyle.Render(pathMarker+"Project folder: "+projectPath) + "\n\n")
-		chatWidth := max(32, m.width-8)
-		chatStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(lipgloss.Color("#48d9ff")).Padding(0, 1).Width(chatWidth)
-		composerMarker, composerColor := "  ", lipgloss.Color("#94a3b8")
-		if m.aiFocus == 1 {
-			composerMarker, composerColor = "▸ ", lipgloss.Color("#48d9ff")
-		}
-		input := m.aiFields[1]
-		if input == "" && !m.aiPending {
-			input = "What would you like Docker AI to do?"
-		}
-		if m.aiPending {
-			frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-			frame := frames[m.aiThinkingFrame%len(frames)]
-			input = frame + " OpenRouter is processing your message…"
-		}
-		composerStyle := lipgloss.NewStyle().Border(lipgloss.RoundedBorder()).BorderForeground(composerColor).Padding(0, 1).Width(chatWidth)
-		composerBlock := composerStyle.Render(composerMarker+"› "+input) + "\n"
-		footerLine := "\n" + mutedStyle.Render("  Enter send · Tab project folder · Ctrl+S send · Esc back")
-
-		renderTranscript := func(entries []chatMessage) string {
-			var transcript strings.Builder
-			if len(entries) > 0 {
-				userName := strings.TrimSpace(os.Getenv("SUDO_USER"))
-				if userName == "" {
-					userName = strings.TrimSpace(os.Getenv("USER"))
-				}
-				if userName == "" {
-					userName = "You"
-				}
-				userName = truncate(clean(userName), 32)
-				messageStyle := lipgloss.NewStyle().Width(max(20, chatWidth-4))
-				for _, entry := range entries {
-					if entry.role == "user" {
-						line := userNameStyle.Render(userName+": ") + clean(entry.content)
-						transcript.WriteString(messageStyle.Render(line) + "\n\n")
-					} else {
-						line := aiNameStyle.Render("✦ MiniDock AI: ") + clean(entry.content)
-						transcript.WriteString(messageStyle.Render(line) + "\n\n")
-					}
-				}
-			}
-			return chatStyle.Render(transcript.String()) + "\n\n"
-		}
-
-		start := max(0, len(m.aiMessages)-8)
-		chatBlock := renderTranscript(m.aiMessages[start:])
-		if m.height > 0 {
-			reservedLines := strings.Count(out.String(), "\n") + strings.Count(composerBlock, "\n") + strings.Count(footerLine, "\n") + 2
-			for start < max(0, len(m.aiMessages)-2) && reservedLines+strings.Count(chatBlock, "\n") > m.height {
-				start++
-				chatBlock = renderTranscript(m.aiMessages[start:])
-			}
-		}
-		out.WriteString(chatBlock)
-		out.WriteString(composerBlock)
-		out.WriteString(footerLine)
+		// Handled by renderAIChatView at the top of View.
 	case screenBuildProgress:
 		if !m.buildDone {
 			frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -1962,4 +1955,477 @@ func (m appModel) renderHomeView() string {
 	indented := lipgloss.NewStyle().MarginLeft(2).Render(block)
 	footer := mutedStyle.Render("  ↑/↓ navigate · Enter select · i images · c containers · n run · b Docker AI · r refresh · q close")
 	return indented + "\n\n" + footer
+}
+
+func uiColor(hex string) lipgloss.TerminalColor {
+	if os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb" {
+		return lipgloss.NoColor{}
+	}
+	return lipgloss.Color(hex)
+}
+
+func cleanMultiline(value any) string {
+	if value == nil {
+		return "—"
+	}
+	text := strings.ReplaceAll(fmt.Sprint(value), "\r\n", "\n")
+	text = strings.ReplaceAll(text, "\r", "\n")
+	return strings.Map(func(r rune) rune {
+		if r == '\n' {
+			return r
+		}
+		if r < 32 || (r >= 0x7f && r <= 0x9f) {
+			return ' '
+		}
+		return r
+	}, text)
+}
+
+func tailRunes(value string, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	runes := []rune(value)
+	if len(runes) <= limit {
+		return value
+	}
+	if limit == 1 {
+		return "…"
+	}
+	return "…" + string(runes[len(runes)-(limit-1):])
+}
+
+func chatUserName() string {
+	userName := strings.TrimSpace(os.Getenv("SUDO_USER"))
+	if userName == "" {
+		userName = strings.TrimSpace(os.Getenv("USER"))
+	}
+	if userName == "" {
+		userName = "You"
+	}
+	return truncate(clean(userName), 24)
+}
+
+func highlightChatLine(line string) string {
+	urlStyle := lipgloss.NewStyle().Bold(true).Underline(true).Foreground(uiColor("#48d9ff"))
+	matches := aiRunURLPattern.FindAllStringIndex(line, -1)
+	if len(matches) == 0 {
+		return optionStyle.Render(line)
+	}
+	var out strings.Builder
+	cursor := 0
+	for _, span := range matches {
+		if span[0] > cursor {
+			out.WriteString(optionStyle.Render(line[cursor:span[0]]))
+		}
+		rawURL := line[span[0]:span[1]]
+		trimmed := strings.TrimRight(rawURL, ".,;)]")
+		suffix := rawURL[len(trimmed):]
+		out.WriteString(urlStyle.Render(trimmed))
+		if suffix != "" {
+			out.WriteString(optionStyle.Render(suffix))
+		}
+		cursor = span[1]
+	}
+	if cursor < len(line) {
+		out.WriteString(optionStyle.Render(line[cursor:]))
+	}
+	return out.String()
+}
+
+func formatAIMessageBody(content string) string {
+	lines := strings.Split(cleanMultiline(content), "\n")
+	formatted := make([]string, 0, len(lines))
+	for _, line := range lines {
+		trimmed := strings.TrimLeft(line, " \t")
+		indent := line[:len(line)-len(trimmed)]
+		if strings.HasPrefix(trimmed, "- ") || strings.HasPrefix(trimmed, "* ") {
+			formatted = append(formatted, indent+infoStyle.Render("• ")+highlightChatLine(trimmed[2:]))
+			continue
+		}
+		formatted = append(formatted, highlightChatLine(line))
+	}
+	return strings.Join(formatted, "\n")
+}
+
+func maxLineWidth(text string) int {
+	widest := 0
+	for _, line := range strings.Split(text, "\n") {
+		if width := lipgloss.Width(line); width > widest {
+			widest = width
+		}
+	}
+	return widest
+}
+
+func renderUserBubble(userName, content string, innerWidth int) string {
+	maxBubble := max(20, min(innerWidth, innerWidth*78/100))
+	maxTextWidth := max(12, maxBubble-4)
+	wrapped := lipgloss.NewStyle().Width(maxTextWidth).Render(cleanMultiline(content))
+	textWidth := min(maxTextWidth, max(8, max(lipgloss.Width(userName), maxLineWidth(wrapped))))
+	bubble := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(uiColor("#c78bff")).
+		Padding(0, 1).
+		Width(textWidth + 2).
+		Render(optionStyle.Render(wrapped))
+	header := userNameStyle.Render(userName)
+	return lipgloss.PlaceHorizontal(innerWidth, lipgloss.Right, header) + "\n" +
+		lipgloss.PlaceHorizontal(innerWidth, lipgloss.Right, bubble)
+}
+
+func renderAIMessageBlock(entry chatMessage, innerWidth int) string {
+	aiOuterMax := max(24, min(innerWidth, innerWidth*92/100))
+	header := aiNameStyle.Render("✦ MiniDock AI")
+	accent := uiColor("#48d9ff")
+	if entry.localOnly {
+		header = badStyle.Render("! MiniDock Notice")
+		accent = uiColor("#ff6678")
+	}
+	body := lipgloss.NewStyle().
+		Border(lipgloss.ThickBorder(), false, false, false, true).
+		BorderForeground(accent).
+		PaddingLeft(1).
+		Width(max(20, aiOuterMax-1)).
+		Render(formatAIMessageBody(entry.content))
+	return header + "\n" + body
+}
+
+func renderAIThinkingBlock(frame, innerWidth int) string {
+	frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+	spinner := frames[frame%len(frames)]
+	aiOuterMax := max(24, min(innerWidth, innerWidth*92/100))
+	header := aiNameStyle.Render("✦ MiniDock AI")
+	body := lipgloss.NewStyle().
+		Border(lipgloss.ThickBorder(), false, false, false, true).
+		BorderForeground(uiColor("#48d9ff")).
+		PaddingLeft(1).
+		Width(max(20, aiOuterMax-1)).
+		Render(infoStyle.Render(spinner + " Thinking through your request…"))
+	return header + "\n" + body
+}
+
+func (m appModel) renderAIChatHeader(totalWidth int) string {
+	left := brandStyle.Render("◆ MINIDOCK  DOCKER AI")
+	var status string
+	switch {
+	case m.aiPending:
+		frames := []string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
+		status = infoStyle.Render(frames[m.aiThinkingFrame%len(frames)] + " Thinking…")
+	case m.busy:
+		status = infoStyle.Render("● Working…")
+	case m.online || m.width == 0:
+		status = goodStyle.Render("● Ready")
+	default:
+		status = badStyle.Render("● Offline")
+	}
+	meta := mutedStyle.Render(fmt.Sprintf("%d staged · %d running", len(m.images), m.runningContainerCount()))
+	right := status
+	if totalWidth >= 64 {
+		right = meta + mutedStyle.Render("  ·  ") + status
+	}
+	gap := totalWidth - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap >= 2 {
+		return left + strings.Repeat(" ", gap) + right
+	}
+	return truncate(clean(left+"  "+right), totalWidth)
+}
+
+func (m appModel) renderAIChatContextBar(totalWidth int) string {
+	panelBorder := uiColor("#334155")
+	focusBorder := uiColor("#48d9ff")
+
+	folderBorder := panelBorder
+	folderMarker := "  "
+	if m.aiFocus == 0 {
+		folderBorder = focusBorder
+		folderMarker = selectedStyle.Render("▸ ")
+	}
+
+	split := totalWidth >= 68
+	folderWidth := totalWidth
+	workspaceWidth := 0
+	if split {
+		folderWidth = max(34, totalWidth*58/100)
+		workspaceWidth = max(24, totalWidth-folderWidth-2)
+	}
+
+	folderInner := max(18, folderWidth-4)
+	label := mutedStyle.Render("Project folder: ")
+	if folderInner < 32 {
+		label = mutedStyle.Render("Folder: ")
+	}
+	avail := max(8, folderInner-lipgloss.Width(folderMarker)-lipgloss.Width(label)-1)
+	rawPath := strings.TrimSpace(m.aiFields[0])
+	var pathText string
+	if rawPath == "" {
+		placeholder := mutedStyle.Render(truncate(". (current directory)", avail))
+		if m.aiFocus == 0 && !m.aiPending {
+			pathText = selectedStyle.Render("▌") + placeholder
+		} else {
+			pathText = placeholder
+		}
+	} else {
+		typed := optionStyle.Render(tailRunes(clean(m.aiFields[0]), avail))
+		if m.aiFocus == 0 && !m.aiPending {
+			typed += selectedStyle.Render("▌")
+		}
+		pathText = typed
+	}
+	folderBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(folderBorder).
+		Padding(0, 1).
+		Width(max(20, folderWidth-2)).
+		Render(folderMarker + label + pathText)
+
+	if !split {
+		return folderBox
+	}
+
+	wsInner := max(16, workspaceWidth-4)
+	wsLine := mutedStyle.Render(truncate(fmt.Sprintf("%d staged · %d active", len(m.images), m.runningContainerCount()), wsInner))
+	for _, c := range m.containers {
+		if !isActiveStatus(c.Status) {
+			continue
+		}
+		if c.ContainerPort != nil && c.PublishedPort != nil {
+			prefix := goodStyle.Render("● ") + optionStyle.Render(truncate(clean(c.Image), max(6, wsInner-18)))
+			portText := fmt.Sprintf(" → :%d", *c.PublishedPort)
+			if c.PortReady {
+				wsLine = prefix + blueStyle.Render(portText)
+			} else {
+				wsLine = prefix + mutedStyle.Render(portText)
+			}
+		} else {
+			wsLine = goodStyle.Render("● ") + optionStyle.Render(truncate(clean(c.Image)+" ("+clean(c.ID)+")", max(6, wsInner-2)))
+		}
+		break
+	}
+	wsBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(panelBorder).
+		Padding(0, 1).
+		Width(max(18, workspaceWidth-2)).
+		Render(wsLine)
+	return lipgloss.JoinHorizontal(lipgloss.Top, folderBox, "  ", wsBox)
+}
+
+func (m appModel) renderAIChatHint(totalWidth int) string {
+	switch {
+	case m.errText != "":
+		return badStyle.Render(truncate("! "+clean(m.errText), totalWidth))
+	case m.aiPlan != nil:
+		name := clean(m.aiImageName)
+		if name == "" {
+			name = "project"
+		}
+		return goodStyle.Render("✦ Plan ready") + mutedStyle.Render(truncate(" for "+name+" · Reply yes to build or describe changes", max(10, totalWidth-12)))
+	case m.aiRunPlan != nil:
+		return goodStyle.Render("✦ Launch ready") + mutedStyle.Render(truncate(" for "+clean(m.aiRunPlan.Image)+" · Reply yes to start", max(10, totalWidth-14)))
+	case m.notice != "":
+		return goodStyle.Render(truncate("✓ "+clean(m.notice), totalWidth))
+	default:
+		return ""
+	}
+}
+
+func (m appModel) renderAIComposer(totalWidth int) string {
+	composerBorder := uiColor("#334155")
+	prompt := mutedStyle.Render("› ")
+	if m.aiFocus == 1 {
+		composerBorder = uiColor("#48d9ff")
+		prompt = selectedStyle.Render("› ")
+	}
+	innerWidth := max(20, totalWidth-4)
+	textWidth := max(14, innerWidth-2)
+
+	var body string
+	switch {
+	case m.aiPending:
+		body = prompt + mutedStyle.Render(truncate("Waiting for Docker AI response…", textWidth))
+	case m.busy:
+		body = prompt + mutedStyle.Render(truncate("Starting container…", textWidth))
+	case m.aiFields[1] == "":
+		placeholder := mutedStyle.Render(truncate("Ask Docker AI to build, run, or explain…", max(8, textWidth-1)))
+		if m.aiFocus == 1 {
+			body = prompt + selectedStyle.Render("▌") + placeholder
+		} else {
+			body = prompt + placeholder
+		}
+	default:
+		cursor := ""
+		if m.aiFocus == 1 {
+			cursor = selectedStyle.Render("▌")
+		}
+		wrapped := lipgloss.NewStyle().Width(textWidth).Render(optionStyle.Render(clean(m.aiFields[1])) + cursor)
+		lines := strings.Split(wrapped, "\n")
+		truncatedTop := false
+		if len(lines) > 3 {
+			lines = lines[len(lines)-3:]
+			truncatedTop = true
+		}
+		for i := range lines {
+			switch {
+			case i == 0 && truncatedTop:
+				lines[i] = mutedStyle.Render("… ") + lines[i]
+			case i == 0:
+				lines[i] = prompt + lines[i]
+			default:
+				lines[i] = "  " + lines[i]
+			}
+		}
+		body = strings.Join(lines, "\n")
+	}
+
+	return lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(composerBorder).
+		Padding(0, 1).
+		Width(max(22, totalWidth-2)).
+		Render(body)
+}
+
+type aiChatLayout struct {
+	totalWidth      int
+	headerLine      string
+	contextBar      string
+	hintLine        string
+	composerBox     string
+	footerLine      string
+	addTopSpacer    bool
+	chatInnerWidth  int
+	transcriptLines []string
+	viewportHeight  int
+	maxScroll       int
+}
+
+func (m appModel) computeAIChatLayout() aiChatLayout {
+	totalWidth := m.width - 4
+	if m.width <= 0 {
+		totalWidth = 76
+	}
+	if totalWidth < 36 {
+		totalWidth = 36
+	}
+
+	headerLine := m.renderAIChatHeader(totalWidth)
+	contextBar := m.renderAIChatContextBar(totalWidth)
+	hintLine := m.renderAIChatHint(totalWidth)
+	composerBox := m.renderAIComposer(totalWidth)
+	footerText := "Enter send · Tab folder · PgUp/PgDn scroll · Ctrl+U clear · Esc back"
+	if runeCount := len([]rune(m.aiFields[1])); runeCount > 1400 {
+		footerText = fmt.Sprintf("%d/2000 · %s", runeCount, footerText)
+	}
+	footerLine := mutedStyle.Render(truncate(footerText, totalWidth))
+
+	addTopSpacer := m.height == 0 || m.height >= 26
+	nonChatLines := 2 + lipgloss.Height(headerLine) + lipgloss.Height(contextBar) + lipgloss.Height(composerBox) + lipgloss.Height(footerLine)
+	if addTopSpacer {
+		nonChatLines++
+	}
+	if hintLine != "" {
+		nonChatLines += lipgloss.Height(hintLine)
+	}
+
+	chatInnerWidth := max(24, totalWidth-4)
+	userName := chatUserName()
+	blocks := make([]string, 0, len(m.aiMessages)+1)
+	for _, entry := range m.aiMessages {
+		if entry.role == "user" {
+			blocks = append(blocks, renderUserBubble(userName, entry.content, chatInnerWidth))
+		} else {
+			blocks = append(blocks, renderAIMessageBlock(entry, chatInnerWidth))
+		}
+	}
+	if m.aiPending {
+		blocks = append(blocks, renderAIThinkingBlock(m.aiThinkingFrame, chatInnerWidth))
+	}
+
+	transcript := strings.Join(blocks, "\n\n")
+	transcriptLines := strings.Split(strings.TrimRight(transcript, "\n"), "\n")
+
+	viewportHeight := min(18, max(6, len(transcriptLines)))
+	if m.height > 0 {
+		viewportHeight = max(4, m.height-nonChatLines)
+	}
+
+	maxScroll := 0
+	if len(transcriptLines) > viewportHeight && viewportHeight >= 5 {
+		maxScroll = max(0, len(transcriptLines)-(viewportHeight-1))
+	} else if len(transcriptLines) > viewportHeight {
+		maxScroll = max(0, len(transcriptLines)-viewportHeight)
+	}
+
+	return aiChatLayout{
+		totalWidth:      totalWidth,
+		headerLine:      headerLine,
+		contextBar:      contextBar,
+		hintLine:        hintLine,
+		composerBox:     composerBox,
+		footerLine:      footerLine,
+		addTopSpacer:    addTopSpacer,
+		chatInnerWidth:  chatInnerWidth,
+		transcriptLines: transcriptLines,
+		viewportHeight:  viewportHeight,
+		maxScroll:       maxScroll,
+	}
+}
+
+func (m appModel) aiChatMaxScroll() int {
+	return m.computeAIChatLayout().maxScroll
+}
+
+func (m appModel) renderAIChatView() string {
+	layout := m.computeAIChatLayout()
+
+	var visible []string
+	if len(layout.transcriptLines) > layout.viewportHeight && layout.viewportHeight >= 5 {
+		contentHeight := layout.viewportHeight - 1
+		scroll := min(max(0, m.aiScroll), layout.maxScroll)
+		end := len(layout.transcriptLines) - scroll
+		start := max(0, end-contentHeight)
+		var scrollLabel string
+		if scroll > 0 {
+			scrollLabel = fmt.Sprintf("↑ %d above · ↓ %d below · PgUp/PgDn", start, scroll)
+		} else {
+			scrollLabel = fmt.Sprintf("↑ %d earlier lines · PgUp to scroll", start)
+		}
+		scrollBar := lipgloss.PlaceHorizontal(layout.chatInnerWidth, lipgloss.Right, mutedStyle.Render(truncate(scrollLabel, layout.chatInnerWidth)))
+		visible = append(visible, scrollBar)
+		visible = append(visible, layout.transcriptLines[start:end]...)
+	} else {
+		scroll := min(max(0, m.aiScroll), layout.maxScroll)
+		end := len(layout.transcriptLines) - scroll
+		start := max(0, end-layout.viewportHeight)
+		visible = append(visible, layout.transcriptLines[start:end]...)
+	}
+	if m.height > 0 {
+		for len(visible) < layout.viewportHeight {
+			visible = append(visible, "")
+		}
+	}
+
+	chatBox := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(uiColor("#334155")).
+		Padding(0, 1).
+		Width(max(26, layout.totalWidth-2)).
+		Render(strings.Join(visible, "\n"))
+
+	parts := []string{layout.headerLine}
+	if layout.addTopSpacer {
+		parts = append(parts, "")
+	}
+	parts = append(parts, layout.contextBar, chatBox)
+	if layout.hintLine != "" {
+		parts = append(parts, layout.hintLine)
+	}
+	parts = append(parts, layout.composerBox, layout.footerLine)
+
+	rendered := lipgloss.NewStyle().MarginLeft(2).Render(lipgloss.JoinVertical(lipgloss.Left, parts...))
+	if m.height > 0 {
+		return rendered
+	}
+	return rendered + "\n"
 }
